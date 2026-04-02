@@ -18,6 +18,41 @@
 
 ---
 
+## Block 0 — Multi-Sidebar & Tool Filtering (Medium-High complexity)
+
+**Problem:** Currently only Claude Code sessions are shown in the sidebar. New CLI tools (Qwen Code, Codex, Opencode, Hermes, etc.) aren't represented. Showing all tools in a single sidebar would be cluttered and confusing.
+
+**Solution:** Implement a multi-sidebar system where:
+1. Each CLI tool can have its own dedicated sidebar
+2. Users can toggle between sidebars OR show multiple simultaneously (split view)
+3. Pinned sessions appear in a dedicated "Pinned" section visible across all views
+4. Archived sessions are hidden by default with toggle to show
+
+| # | Feature | Size | Description |
+|---|---------|------|-------------|
+| **0.1** | **Session Tool Detection** | `[S]` | Add `tool` column to `session_cache` table. Auto-detect tool from folder path: `.claude/` → `claude-code`, `.qwen/` → `qwen-code`, `.codex/` → `codex`, `.opencode/` → `opencode`, `.hermes/` → `hermes`. Migration script for existing sessions (default: `claude-code`). |
+| **0.2** | **Tool Filter Dropdown** | `[S]` | Add dropdown in `#session-filters` to filter sessions by tool. Options: `All`, `Claude Code`, `Qwen Code`, `Codex`, `Opencode`, `Hermes`. Persist selection to settings. `dep: 0.1` |
+| **0.3** | **Pinned Sessions Section** | `[M]` | Create dedicated "Pinned" section at top of sidebar. Shows all starred sessions regardless of tool filter. Each pinned session shows tool badge. Click to unpin. `dep: 0.1` |
+| **0.4** | **Split View Mode** | `[L]` | Add "Split View" button. Creates 2-4 sidebar containers side-by-side. Each sidebar has independent tool filter. Drag-to-resize between sidebars. Persist layout to settings.json. CSS Grid layout for main area. `dep: 0.2` |
+| **0.5** | **Sidebar Layout Manager** | `[M]` | Settings panel for managing sidebars: add/remove, reorder, set default tool per sidebar, max 4 sidebars. Confirm dialog for >2 sidebars. Reset to single sidebar option. `dep: 0.4` |
+| **0.6** | **Cross-Sidebar Drag & Drop** | `[L]` | Drag session from one sidebar to another to change tool assignment (rare use case). Drag pinned session to unpin. Visual feedback during drag. `dep: 0.4` |
+
+**Implementation order:** 0.1 → 0.2 → 0.3 → 0.4 → 0.5 → 0.6
+
+**Shared code:** All features share the `tool` field in session_cache. Features 0.4 and 0.5 share layout persistence logic.
+
+**Files touched:** 
+- `db.js` (schema migration, tool detection)
+- `main.js` (IPC: get-projects with tool filter)
+- `public/app.js` (state → array of sidebars, render functions parameterized)
+- `public/index.html` (sidebar container structure for split view)
+- `public/style.css` (CSS Grid for multi-sidebar layout)
+- `preload.js` (new IPC bridges)
+
+**Estimated total:** ~900 lines
+
+---
+
 ## Block 1 — Resilience & Health (Medium complexity)
 
 All four features share the same foundation: **reading terminal output buffers and reacting to patterns**. The output buffer infrastructure already exists (`schedulerOutputBuffers`, `feedOutputBuffer`, `waitForOutput`). This block extends it from "wait then continue" to "watch continuously and act."

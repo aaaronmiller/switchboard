@@ -243,6 +243,8 @@ const {
   searchByType, isSearchIndexPopulated,
   getSetting, setSetting, deleteSetting,
   closeDb,
+  // Tool detection and override
+  detectToolFromFolder, setToolOverride, getEffectiveTool,
   // Peers broker
   peerRegister, peerHeartbeat, peerSetSummary, peerUnregister, peerUnregisterBySession,
   peerListAll, peerListByDir, peerListByRepo, peerGetById,
@@ -471,6 +473,7 @@ function readSessionFile(filePath, folder, projectPath) {
       created: stat.birthtime.toISOString(),
       modified: stat.mtime.toISOString(),
       messageCount, textContent, slug, customTitle,
+      tool: detectToolFromFolder(folder),
     };
   } catch {
     return null;
@@ -603,7 +606,7 @@ function populateCacheFromFilesystem() {
 }
 
 /** Build projects response from cached data */
-function buildProjectsFromCache(showArchived) {
+function buildProjectsFromCache(showArchived = false, toolFilter = 'all') {
   const metaMap = getAllMeta();
   const cachedRows = getAllCached();
   const global = getSetting('global') || {};
@@ -613,6 +616,13 @@ function buildProjectsFromCache(showArchived) {
   const folderMap = new Map();
   for (const row of cachedRows) {
     if (hiddenProjects.has(row.projectPath)) continue;
+    
+    // Filter by tool if specified
+    if (toolFilter && toolFilter !== 'all') {
+      const effectiveTool = row.tool_override || row.tool || 'claude-code';
+      if (effectiveTool !== toolFilter) continue;
+    }
+    
     if (!folderMap.has(row.folder)) {
       folderMap.set(row.folder, { folder: row.folder, projectPath: row.projectPath, sessions: [] });
     }
@@ -629,6 +639,7 @@ function buildProjectsFromCache(showArchived) {
       name: meta?.name || null,
       starred: meta?.starred || 0,
       archived: meta?.archived || 0,
+      tool: row.tool_override || row.tool || 'claude-code',
     };
     if (!showArchived && s.archived) continue;
     folderMap.get(row.folder).sessions.push(s);
@@ -913,8 +924,12 @@ ipcMain.handle('unwatch-file', (_event, filePath) => {
   return { ok: true };
 });
 
-ipcMain.handle('get-projects', (_event, showArchived) => {
+ipcMain.handle('get-projects', (_event, options = {}) => {
   try {
+    // Support both old and new call signatures
+    const showArchived = typeof options === 'boolean' ? options : (options.showArchived || false);
+    const toolFilter = typeof options === 'object' ? (options.toolFilter || 'all') : 'all';
+
     const needsPopulate = !isCachePopulated() || !isSearchIndexPopulated();
 
     if (needsPopulate) {
@@ -922,7 +937,7 @@ ipcMain.handle('get-projects', (_event, showArchived) => {
       return [];
     }
 
-    return buildProjectsFromCache(showArchived);
+    return buildProjectsFromCache(showArchived, toolFilter);
   } catch (err) {
     console.error('Error listing projects:', err);
     return [];

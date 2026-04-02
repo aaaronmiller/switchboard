@@ -48,9 +48,71 @@ db.exec(`
     created TEXT,
     modified TEXT,
     messageCount INTEGER DEFAULT 0,
-    slug TEXT
+    slug TEXT,
+    tool TEXT DEFAULT 'claude-code'
   )
 `);
+
+// Add tool column if it doesn't exist (migration for existing databases)
+const pragma = db.pragma("table_info('session_cache')");
+const hasToolColumn = pragma.some(col => col.name === 'tool');
+if (!hasToolColumn) {
+  db.exec("ALTER TABLE session_cache ADD COLUMN tool TEXT DEFAULT 'claude-code'");
+  
+  // Auto-detect tool for existing sessions
+  const detectToolFromFolder = (folder) => {
+    if (!folder) return 'claude-code';
+    const lower = folder.toLowerCase();
+    if (lower.includes('.qwen')) return 'qwen-code';
+    if (lower.includes('.codex')) return 'codex';
+    if (lower.includes('.opencode')) return 'opencode';
+    if (lower.includes('.hermes')) return 'hermes';
+    if (lower.includes('.gemini')) return 'gemini-cli';
+    if (lower.includes('.claude')) return 'claude-code';
+    return 'claude-code'; // default
+  };
+  
+  const sessions = db.prepare("SELECT sessionId, folder FROM session_cache").all();
+  const update = db.prepare("UPDATE session_cache SET tool = ? WHERE sessionId = ?");
+  for (const session of sessions) {
+    const tool = detectToolFromFolder(session.folder);
+    update.run(tool, session.sessionId);
+  }
+}
+
+// Add tool_override column for manual corrections (if not exists)
+const hasToolOverrideColumn = pragma.some(col => col.name === 'tool_override');
+if (!hasToolOverrideColumn) {
+  db.exec("ALTER TABLE session_cache ADD COLUMN tool_override TEXT NULL");
+}
+
+// Index for fast tool-based queries
+db.exec('CREATE INDEX IF NOT EXISTS idx_session_cache_tool ON session_cache(tool)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_session_cache_tool_filtered ON session_cache(tool, archived, created)');
+
+// Export helper function for use in main.js
+function detectToolFromFolder(folder) {
+  if (!folder) return 'claude-code';
+  const lower = folder.toLowerCase();
+  if (lower.includes('.qwen')) return 'qwen-code';
+  if (lower.includes('.codex')) return 'codex';
+  if (lower.includes('.opencode')) return 'opencode';
+  if (lower.includes('.hermes')) return 'hermes';
+  if (lower.includes('.gemini')) return 'gemini-cli';
+  if (lower.includes('.claude')) return 'claude-code';
+  return 'claude-code'; // default
+}
+
+// Export functions for tool override
+function setToolOverride(sessionId, tool) {
+  const update = db.prepare("UPDATE session_cache SET tool_override = ? WHERE sessionId = ?");
+  update.run(tool, sessionId);
+}
+
+function getEffectiveTool(sessionId) {
+  const session = db.prepare("SELECT tool, tool_override FROM session_cache WHERE sessionId = ?").get(sessionId);
+  return session.tool_override || session.tool;
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS cache_meta (
@@ -108,19 +170,34 @@ const stmts = {
   cacheCount: db.prepare('SELECT COUNT(*) as cnt FROM session_cache'),
   cacheGetAll: db.prepare('SELECT * FROM session_cache'),
   cacheUpsert: db.prepare(`
-    INSERT INTO session_cache (sessionId, folder, projectPath, summary, firstPrompt, created, modified, messageCount, slug)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO session_cache (sessionId, folder, projectPath, summary, firstPrompt, created, modified, messageCount, slug, tool)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(sessionId) DO UPDATE SET
       folder = excluded.folder, projectPath = excluded.projectPath,
       summary = excluded.summary, firstPrompt = excluded.firstPrompt,
       created = excluded.created, modified = excluded.modified,
-      messageCount = excluded.messageCount, slug = excluded.slug
+      messageCount = excluded.messageCount, slug = excluded.slug, tool = excluded.tool
   `),
   cacheGetByFolder: db.prepare('SELECT sessionId, modified FROM session_cache WHERE folder = ?'),
   cacheGetFolder: db.prepare('SELECT folder FROM session_cache WHERE sessionId = ?'),
   cacheGetSession: db.prepare('SELECT * FROM session_cache WHERE sessionId = ?'),
   cacheDeleteSession: db.prepare('DELETE FROM session_cache WHERE sessionId = ?'),
   cacheDeleteFolder: db.prepare('DELETE FROM session_cache WHERE folder = ?'),
+  // Tool-based queries
+  cacheGetByTool: db.prepare(`
+    SELECT sc.*, sm.starred, sm.archived
+    FROM session_cache sc
+    JOIN session_meta sm ON sc.sessionId = sm.sessionId
+    WHERE sc.tool = ? AND sm.archived = 0
+    ORDER BY sc.created DESC
+  `),
+  cacheGetAllWithTool: db.prepare(`
+    SELECT sc.*, sm.starred, sm.archived,
+           CASE WHEN sc.tool_override IS NOT NULL THEN sc.tool_override ELSE sc.tool END as effectiveTool
+    FROM session_cache sc
+    JOIN session_meta sm ON sc.sessionId = sm.sessionId
+    ORDER BY sc.created DESC
+  `),
   // Cache meta statements
   metaGet: db.prepare('SELECT * FROM cache_meta WHERE folder = ?'),
   metaGetAll: db.prepare('SELECT * FROM cache_meta'),
@@ -201,7 +278,7 @@ const upsertCachedSessionsBatch = db.transaction((sessions) => {
     stmts.cacheUpsert.run(
       s.sessionId, s.folder, s.projectPath, s.summary,
       s.firstPrompt, s.created, s.modified, s.messageCount || 0,
-      s.slug || null
+      s.slug || null, s.tool || 'claude-code'
     );
   }
 });
@@ -465,6 +542,8 @@ module.exports = {
   searchByType, isSearchIndexPopulated,
   getSetting, setSetting, deleteSetting,
   closeDb,
+  // Tool detection and override
+  detectToolFromFolder, setToolOverride, getEffectiveTool,
   // Peers broker
   peerRegister, peerHeartbeat, peerSetSummary, peerUnregister, peerUnregisterBySession,
   peerListAll, peerListByDir, peerListByRepo, peerGetById,

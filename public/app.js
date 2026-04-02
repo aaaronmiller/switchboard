@@ -84,12 +84,46 @@ function saveExpandedSlugs() {
   document.querySelectorAll('.slug-group:not(.collapsed)').forEach(g => { if (g.id) expanded.push(g.id); });
   sessionStorage.setItem('expandedSlugs', JSON.stringify(expanded));
 }
-let showArchived = false;
-let showStarredOnly = false;
-let showRunningOnly = false;
-let showTodayOnly = false;
-let cachedProjects = [];
-let cachedAllProjects = [];
+
+// ========== MULTI-SIDEBAR STATE ==========
+// Each sidebar has independent state
+let sidebars = [
+  {
+    id: 'sidebar-1',
+    showArchived: false,
+    showStarredOnly: false,
+    showRunningOnly: false,
+    showTodayOnly: false,
+    toolFilter: 'all', // 'all' | 'claude-code' | 'qwen-code' | 'codex' | 'opencode' | 'hermes' | 'gemini-cli'
+    cachedProjects: [],
+    cachedAllProjects: [],
+    searchMatchIds: null,
+  }
+];
+let activeSidebarId = 'sidebar-1';
+let pinnedSessions = []; // Array of sessionIds that are pinned (starred across all sidebars)
+let sidebarLayout = { mode: 'single', sidebars: [{ id: 'sidebar-1', toolFilter: 'all', width: 260 }] };
+// ========== END MULTI-SIDEBAR STATE ==========
+
+// Backward compatibility wrappers for existing code
+function getActiveSidebar() {
+  return sidebars.find(sb => sb.id === activeSidebarId) || sidebars[0];
+}
+function setActiveSidebarId(id) {
+  activeSidebarId = id;
+}
+
+// Legacy aliases (deprecated but kept for compatibility)
+Object.defineProperty(window, 'cachedProjects', {
+  get: function() { console.warn('Use getActiveSidebar().cachedProjects'); return getActiveSidebar().cachedProjects; },
+  set: function(val) { console.warn('Use getActiveSidebar().cachedProjects = ...'); getActiveSidebar().cachedProjects = val; }
+});
+Object.defineProperty(window, 'showArchived', {
+  get: function() { console.warn('Use getActiveSidebar().showArchived'); return getActiveSidebar().showArchived; },
+  set: function(val) { console.warn('Use getActiveSidebar().showArchived = ...'); getActiveSidebar().showArchived = val; }
+});
+
+let cachedAllProjects = []; // Global cache for all projects (unfiltered)
 let activePtyIds = new Set();
 let sessionAgentMap = new Map(); // sessionId → cliAgent id
 let headlessState = new Map(); // sessionId → { events: [], lastAction: '', startTime }
@@ -99,7 +133,6 @@ let cachedPlans = [];
 let visibleSessionCount = 10;
 let sessionMaxAgeDays = 3;
 const pendingSessions = new Map(); // sessionId → { session, projectPath, folder }
-let searchMatchIds = null; // null = no search active; Set<string> = matched session IDs
 
 // --- Activity tracking ---
 //
@@ -848,51 +881,75 @@ refreshPeers();
 // resort=true: re-sort items by priority+time (use for user-initiated actions)
 // resort=false (default): preserve existing DOM order, new items go to top
 function refreshSidebar({ resort = false } = {}) {
+  const sidebar = getActiveSidebar();
+  
   // When searching, always use all projects (search ignores archive filter)
-  let projects = (searchMatchIds !== null)
+  let projects = (sidebar.searchMatchIds !== null)
     ? cachedAllProjects
-    : (showArchived ? cachedAllProjects : cachedProjects);
+    : (sidebar.showArchived ? cachedAllProjects : sidebar.cachedProjects);
 
-  if (searchMatchIds !== null) {
+  if (sidebar.searchMatchIds !== null) {
     projects = projects.map(p => ({
       ...p,
-      sessions: p.sessions.filter(s => searchMatchIds.has(s.sessionId)),
+      sessions: p.sessions.filter(s => sidebar.searchMatchIds.has(s.sessionId)),
+    })).filter(p => p.sessions.length > 0);
+  }
+
+  // Apply tool filter
+  if (sidebar.toolFilter && sidebar.toolFilter !== 'all') {
+    projects = projects.map(p => ({
+      ...p,
+      sessions: p.sessions.filter(s => (s.tool || 'claude-code') === sidebar.toolFilter),
+    })).filter(p => p.sessions.length > 0);
+  }
+
+  // Apply pinned filter
+  if (sidebar.showStarredOnly) {
+    projects = projects.map(p => ({
+      ...p,
+      sessions: p.sessions.filter(s => pinnedSessions.includes(s.sessionId)),
     })).filter(p => p.sessions.length > 0);
   }
 
   renderProjects(projects, resort);
 }
 
+// Update filter functions to use sidebar state
+function toggleFilter(filterType) {
+  const sidebar = getActiveSidebar();
+  
+  if (filterType === 'archived') {
+    sidebar.showArchived = !sidebar.showArchived;
+    archiveToggle.classList.toggle('active', sidebar.showArchived);
+  } else if (filterType === 'starred') {
+    sidebar.showStarredOnly = !sidebar.showStarredOnly;
+    if (sidebar.showStarredOnly) { sidebar.showRunningOnly = false; runningToggle.classList.remove('active'); }
+    starToggle.classList.toggle('active', sidebar.showStarredOnly);
+  } else if (filterType === 'running') {
+    sidebar.showRunningOnly = !sidebar.showRunningOnly;
+    if (sidebar.showRunningOnly) { sidebar.showStarredOnly = false; starToggle.classList.remove('active'); }
+    runningToggle.classList.toggle('active', sidebar.showRunningOnly);
+  } else if (filterType === 'today') {
+    sidebar.showTodayOnly = !sidebar.showTodayOnly;
+    todayToggle.classList.toggle('active', sidebar.showTodayOnly);
+  }
+  
+  refreshSidebar({ resort: true });
+  saveSettings();
+}
+
 // --- Archive toggle ---
 archiveToggle.innerHTML = ICONS.archive(18);
-archiveToggle.addEventListener('click', () => {
-  showArchived = !showArchived;
-  archiveToggle.classList.toggle('active', showArchived);
-  refreshSidebar({ resort: true });
-});
+archiveToggle.addEventListener('click', () => toggleFilter('archived'));
 
 // --- Star filter toggle ---
-starToggle.addEventListener('click', () => {
-  showStarredOnly = !showStarredOnly;
-  if (showStarredOnly) { showRunningOnly = false; runningToggle.classList.remove('active'); }
-  starToggle.classList.toggle('active', showStarredOnly);
-  refreshSidebar({ resort: true });
-});
+starToggle.addEventListener('click', () => toggleFilter('starred'));
 
 // --- Running filter toggle ---
-runningToggle.addEventListener('click', () => {
-  showRunningOnly = !showRunningOnly;
-  if (showRunningOnly) { showStarredOnly = false; starToggle.classList.remove('active'); }
-  runningToggle.classList.toggle('active', showRunningOnly);
-  refreshSidebar({ resort: true });
-});
+runningToggle.addEventListener('click', () => toggleFilter('running'));
 
 // --- Today filter toggle ---
-todayToggle.addEventListener('click', () => {
-  showTodayOnly = !showTodayOnly;
-  todayToggle.classList.toggle('active', showTodayOnly);
-  refreshSidebar({ resort: true });
-});
+todayToggle.addEventListener('click', () => toggleFilter('today'));
 
 // --- Re-sort button ---
 resortBtn.addEventListener('click', () => {
