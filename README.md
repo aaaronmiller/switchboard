@@ -102,7 +102,14 @@ Monitor all sessions in the background with status indicators.
 - **Permission approval** — Badge shows when Claude is blocked
 - **Activity indicators** — Running, idle, or finished at a glance
 
----
+## Editor
+
+| Shortcut | Action |
+|----------|--------|
+| `Cmd+F` / `Ctrl+F` | Find in file (also works in terminal) |
+| `Cmd+G` / `Ctrl+G` | Go to line |
+
+## Download
 
 ## ![Download](build/section-download.png)
 

@@ -25,24 +25,18 @@ const terminalHeaderId = document.getElementById('terminal-header-id');
 const terminalHeaderStatus = document.getElementById('terminal-header-status');
 const terminalHeaderShell = document.getElementById('terminal-header-shell');
 const terminalStopBtn = document.getElementById('terminal-stop-btn');
-const terminalRestartBtn = document.getElementById('terminal-restart-btn');
 const runningToggle = document.getElementById('running-toggle');
 const todayToggle = document.getElementById('today-toggle');
 const planViewer = document.getElementById('plan-viewer');
-const planViewerTitle = document.getElementById('plan-viewer-title');
-const planViewerFilepath = document.getElementById('plan-viewer-filepath');
-const planViewerEditorEl = document.getElementById('plan-viewer-editor');
-const planCopyPathBtn = document.getElementById('plan-copy-path-btn');
-const planCopyContentBtn = document.getElementById('plan-copy-content-btn');
-const planSaveBtn = document.getElementById('plan-save-btn');
-const planPreviewBtn = document.getElementById('plan-preview-btn');
-const planViewerPreviewEl = document.getElementById('plan-viewer-preview');
+const planPanel = new ViewerPanel(planViewer, {
+  copyPath: true, copyContent: true,
+  language: 'markdown', storageKey: 'planPreviewMode',
+  onSave: (filePath, content) => window.api.savePlan(filePath, content),
+});
 
 let currentPlanContent = '';
 let currentPlanFilePath = '';
 let currentPlanFilename = '';
-let planEditorView = null;
-let planPreviewMode = localStorage.getItem('planPreviewMode') === 'true';
 const loadingStatus = document.getElementById('loading-status');
 const sessionFilters = document.getElementById('session-filters');
 const searchBar = document.getElementById('search-bar');
@@ -51,14 +45,11 @@ const memoryContent = document.getElementById('memory-content');
 const statsViewer = document.getElementById('stats-viewer');
 const statsViewerBody = document.getElementById('stats-viewer-body');
 const memoryViewer = document.getElementById('memory-viewer');
-const memoryViewerTitle = document.getElementById('memory-viewer-title');
-const memoryViewerFilename = document.getElementById('memory-viewer-filename');
-const memoryViewerEditorEl = document.getElementById('memory-viewer-editor');
-const memoryCopyPathBtn = document.getElementById('memory-copy-path-btn');
-const memoryCopyContentBtn = document.getElementById('memory-copy-content-btn');
-const memorySaveBtn = document.getElementById('memory-save-btn');
-const memoryPreviewBtn = document.getElementById('memory-preview-btn');
-const memoryViewerPreviewEl = document.getElementById('memory-viewer-preview');
+const memoryPanel = new ViewerPanel(memoryViewer, {
+  copyPath: true, copyContent: true,
+  language: 'markdown', storageKey: 'memoryPreviewMode',
+  onSave: (filePath, content) => window.api.saveMemory(filePath, content),
+});
 const terminalArea = document.getElementById('terminal-area');
 const settingsViewer = document.getElementById('settings-viewer');
 const settingsViewerTitle = document.getElementById('settings-viewer-title');
@@ -236,8 +227,26 @@ let TERMINAL_THEME = getTerminalTheme();
 //   1. attachCustomKeyEventHandler returning false — blocks xterm's key pipeline (onKey/onData)
 //   2. preventDefault on capture-phase keydown — prevents browser inserting \n into textarea
 const isMac = window.api.platform === 'darwin';
-function setupTerminalKeyBindings(terminal, container, getSessionId) {
+function setupTerminalKeyBindings(terminal, container, getSessionId, { onFind } = {}) {
   terminal.attachCustomKeyEventHandler((e) => {
+    // Cmd/Ctrl+F → open terminal search bar
+    if (e.key === 'f' && (isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey) {
+      if (e.type === 'keydown' && onFind) onFind();
+      return false;
+    }
+
+    // Cmd/Ctrl+Shift+G → toggle grid view
+    if (e.key === 'g' && (isMac ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey) {
+      if (e.type === 'keydown') { e._handled = true; toggleGridView(); }
+      return false;
+    }
+
+    // Session navigation: Cmd+Shift+[/], Cmd+Arrow
+    if (isSessionNavKey(e)) {
+      if (e.type === 'keydown') { e._handled = true; handleSessionNavKey(e); }
+      return false;
+    }
+
     // Shift+Enter → newline (kitty protocol CSI 13;2u) so Claude Code treats it as newline, not submit.
     if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       if (e.type === 'keydown') {
@@ -517,8 +526,6 @@ window.api.onTerminalNotification((sessionId, message) => {
   } else if (/waiting for your input/i.test(message)) {
     // "Claude is waiting for your input" — delayed idle notification, mark response-ready
     setActivity(sessionId, false);
-  } else {
-    console.log(`[notification] session=${sessionId} (no attention match) message="${message}"`);
   }
 
   // Show in header if active
@@ -970,16 +977,6 @@ terminalStopBtn.addEventListener('click', () => {
   if (activeSessionId) confirmAndStopSession(activeSessionId);
 });
 
-terminalRestartBtn.addEventListener('click', () => {
-  if (!activeSessionId) return;
-  const entry = openSessions.get(activeSessionId);
-  if (!entry) return;
-  window.api.closeTerminal(activeSessionId);
-  entry.terminal.dispose();
-  entry.element.remove();
-  openSessions.delete(activeSessionId);
-  openSession(entry.session);
-});
 
 // --- Poll for active PTY sessions ---
 async function pollActiveSessions() {
@@ -1982,6 +1979,7 @@ function createTerminalEntry(session) {
     cursorBlink: true,
     scrollback: 10000,
     convertEol: true,
+    allowProposedApi: true,
     linkHandler: {
       activate: (_event, uri) => {
         if (uri.startsWith('file://') && typeof openFileInPanel === 'function') {
@@ -2003,10 +2001,54 @@ function createTerminalEntry(session) {
       window.api.openExternal(url);
     }
   }));
+  const searchAddon = new SearchAddon.SearchAddon();
+  terminal.loadAddon(searchAddon);
   terminal.open(container);
   container.style.backgroundColor = TERMINAL_THEME.background;
 
-  const entry = { terminal, element: container, fitAddon, session, closed: false };
+  // --- Terminal search bar (Cmd/Ctrl+F) ---
+  const searchBar = document.createElement('div');
+  searchBar.className = 'terminal-search-bar';
+  searchBar.style.display = 'none';
+  searchBar.innerHTML = `
+    <input type="text" class="terminal-search-input" placeholder="Find..." />
+    <span class="terminal-search-count"></span>
+    <button class="terminal-search-prev" title="Previous (Shift+Enter)">&#x25B2;</button>
+    <button class="terminal-search-next" title="Next (Enter)">&#x25BC;</button>
+    <button class="terminal-search-close" title="Close (Escape)">&times;</button>
+  `;
+  container.appendChild(searchBar);
+  const searchInput = searchBar.querySelector('.terminal-search-input');
+  const searchCount = searchBar.querySelector('.terminal-search-count');
+  const searchOpts = { decorations: { matchBackground: '#515C6A', activeMatchBackground: '#EAA549', matchOverviewRuler: '#515C6A', activeMatchColorOverviewRuler: '#EAA549' } };
+
+  function openSearchBar() {
+    searchBar.style.display = 'flex';
+    searchInput.focus();
+    const sel = terminal.getSelection();
+    if (sel) { searchInput.value = sel; searchAddon.findNext(sel, searchOpts); }
+  }
+  function closeSearchBar() {
+    searchBar.style.display = 'none';
+    searchAddon.clearDecorations();
+    searchInput.value = '';
+    searchCount.textContent = '';
+    terminal.focus();
+  }
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value;
+    if (q) { searchAddon.findNext(q, searchOpts); } else { searchAddon.clearDecorations(); searchCount.textContent = ''; }
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeSearchBar(); e.preventDefault(); }
+    else if (e.key === 'Enter' && e.shiftKey) { searchAddon.findPrevious(searchInput.value, searchOpts); e.preventDefault(); }
+    else if (e.key === 'Enter') { searchAddon.findNext(searchInput.value, searchOpts); e.preventDefault(); }
+  });
+  searchBar.querySelector('.terminal-search-next').addEventListener('click', () => searchAddon.findNext(searchInput.value, searchOpts));
+  searchBar.querySelector('.terminal-search-prev').addEventListener('click', () => searchAddon.findPrevious(searchInput.value, searchOpts));
+  searchBar.querySelector('.terminal-search-close').addEventListener('click', closeSearchBar);
+
+  const entry = { terminal, element: container, fitAddon, searchAddon, openSearchBar, closeSearchBar, session, closed: false };
   openSessions.set(sessionId, entry);
 
   // Wire up IPC (use entry.session.sessionId so fork re-keying works)
@@ -2021,7 +2063,7 @@ function createTerminalEntry(session) {
     // Scheduler: macro recording — capture keystrokes
     if (typeof recordMacroInput === 'function') recordMacroInput(data);
   });
-  setupTerminalKeyBindings(terminal, container, () => entry.session.sessionId);
+  setupTerminalKeyBindings(terminal, container, () => entry.session.sessionId, { onFind: openSearchBar });
   setupDragAndDrop(container, () => entry.session.sessionId);
   terminal.onResize(({ cols, rows }) => {
     window.api.resizeTerminal(entry.session.sessionId, cols, rows);
@@ -2184,7 +2226,11 @@ window.addEventListener('resize', () => {
 function cleanDisplayName(name) {
   if (!name) return name;
   const prefix = 'Implement the following plan:';
-  if (name.startsWith(prefix)) return name.slice(prefix.length).trim();
+  if (name.startsWith(prefix)) name = name.slice(prefix.length).trim();
+  // Strip XML/HTML-like tags (e.g. <command>, </message>, <system-reminder>)
+  name = name.replace(/<\/?[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^>]*)?\/?>/g, ' ');
+  // Collapse multiple spaces and trim
+  name = name.replace(/\s+/g, ' ').trim();
   return name;
 }
 
@@ -2381,90 +2427,8 @@ async function openPlan(plan) {
   settingsViewer.style.display = 'none';
   planViewer.style.display = 'flex';
 
-  planViewerTitle.textContent = plan.title;
-  planViewerFilepath.textContent = currentPlanFilePath;
-
-  // Reset to edit mode first so the editor can be updated
-  if (planPreviewMode) {
-    toggleMarkdownPreview({
-      editorEl: planViewerEditorEl, previewEl: planViewerPreviewEl,
-      toggleBtn: planPreviewBtn, editorView: planEditorView, isPreview: true,
-    });
-  }
-
-  // Create or update CodeMirror editor
-  if (!planEditorView) {
-    planEditorView = window.createPlanEditor(planViewerEditorEl);
-  }
-  planEditorView.dispatch({
-    changes: { from: 0, to: planEditorView.state.doc.length, insert: currentPlanContent },
-  });
-
-  // Apply saved preview preference
-  if (planPreviewMode) {
-    toggleMarkdownPreview({
-      editorEl: planViewerEditorEl, previewEl: planViewerPreviewEl,
-      toggleBtn: planPreviewBtn, editorView: planEditorView, isPreview: false,
-    });
-  }
+  planPanel.open(plan.title, currentPlanFilePath, currentPlanContent);
 }
-
-// Plan toolbar button handlers
-function flashButtonText(btn, text, duration = 1200) {
-  const original = btn.textContent;
-  btn.textContent = text;
-  setTimeout(() => { btn.textContent = original; }, duration);
-}
-
-planCopyPathBtn.addEventListener('click', () => {
-  navigator.clipboard.writeText(currentPlanFilePath);
-  flashButtonText(planCopyPathBtn, 'Copied!');
-});
-
-planCopyContentBtn.addEventListener('click', () => {
-  const content = planEditorView ? planEditorView.state.doc.toString() : currentPlanContent;
-  navigator.clipboard.writeText(content);
-  flashButtonText(planCopyContentBtn, 'Copied!');
-});
-
-planSaveBtn.addEventListener('click', async () => {
-  if (planEditorView) {
-    currentPlanContent = planEditorView.state.doc.toString();
-  }
-  await window.api.savePlan(currentPlanFilePath, currentPlanContent);
-  flashButtonText(planSaveBtn, 'Saved!');
-});
-
-function toggleMarkdownPreview({ editorEl, previewEl, toggleBtn, editorView, isPreview, storageKey }) {
-  if (!isPreview) {
-    const content = editorView ? editorView.state.doc.toString() : '';
-    previewEl.innerHTML = window.marked.parse(content);
-    editorEl.style.display = 'none';
-    previewEl.style.display = 'block';
-    toggleBtn.textContent = 'Edit';
-    toggleBtn.classList.add('active');
-    if (storageKey) localStorage.setItem(storageKey, 'true');
-    return true;
-  } else {
-    previewEl.style.display = 'none';
-    editorEl.style.display = '';
-    toggleBtn.textContent = 'Preview';
-    toggleBtn.classList.remove('active');
-    if (storageKey) localStorage.setItem(storageKey, 'false');
-    return false;
-  }
-}
-
-planPreviewBtn.addEventListener('click', () => {
-  planPreviewMode = toggleMarkdownPreview({
-    editorEl: planViewerEditorEl,
-    previewEl: planViewerPreviewEl,
-    toggleBtn: planPreviewBtn,
-    editorView: planEditorView,
-    isPreview: planPreviewMode,
-    storageKey: 'planPreviewMode',
-  });
-});
 
 function hideAllViewers() {
   planViewer.style.display = 'none';
@@ -2655,7 +2619,10 @@ function focusGridCard(sessionId) {
   // Update visual focus
   document.querySelectorAll('.grid-card').forEach(c => c.classList.remove('focused'));
   const card = gridCards.get(sessionId);
-  if (card) card.classList.add('focused');
+  if (card) {
+    card.classList.add('focused');
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
   const entry = openSessions.get(sessionId);
   if (entry) entry.terminal.focus();
 }
@@ -2697,32 +2664,29 @@ function showGridView() {
     });
   }
 
-  // Hide all terminals first, then wrap each group with a heading + cards
+  // Hide all terminals first, then wrap cards in sidebar order (grouped by project)
   document.querySelectorAll('.terminal-container').forEach(el => el.classList.remove('visible'));
   const sessionIds = [];
-  for (const project of projects) {
-    const openInProject = project.sessions
-      .filter(s => openSet.has(s.sessionId))
-      .sort((a, b) => {
-        const aRun = activePtyIds.has(a.sessionId) ? 1 : 0;
-        const bRun = activePtyIds.has(b.sessionId) ? 1 : 0;
-        if (aRun !== bRun) return bRun - aRun;
-        const aTime = (lastActivityTime.get(a.sessionId) || new Date(0)).getTime();
-        const bTime = (lastActivityTime.get(b.sessionId) || new Date(0)).getTime();
-        return bTime - aTime;
-      });
-    if (openInProject.length === 0) continue;
-    // Add project heading
-    const heading = document.createElement('div');
-    heading.className = 'grid-project-heading';
-    heading.dataset.projectPath = project.projectPath;
-    heading.textContent = project.projectPath.split('/').filter(Boolean).slice(-2).join('/');
-    terminalsEl.appendChild(heading);
-    // Add cards for this project
-    for (const s of openInProject) {
-      wrapInGridCard(s.sessionId);
-      sessionIds.push(s.sessionId);
+  // Walk sidebar items to get sessions in display order, grouped by project
+  const sidebarItems = sidebarContent.querySelectorAll('.session-item[data-session-id]');
+  let currentProjectPath = null;
+  for (const item of sidebarItems) {
+    const sid = item.dataset.sessionId;
+    if (!openSet.has(sid)) continue;
+    // Determine project path for this session
+    const session = sessionMap.get(sid);
+    const projectPath = session ? session.projectPath : null;
+    // Add project heading when project changes
+    if (projectPath && projectPath !== currentProjectPath) {
+      currentProjectPath = projectPath;
+      const heading = document.createElement('div');
+      heading.className = 'grid-project-heading';
+      heading.dataset.projectPath = projectPath;
+      heading.textContent = projectPath.split('/').filter(Boolean).slice(-2).join('/');
+      terminalsEl.appendChild(heading);
     }
+    wrapInGridCard(sid);
+    sessionIds.push(sid);
   }
 
   // Show grid header bar with session count
@@ -2744,11 +2708,25 @@ function showGridView() {
   });
 }
 
+function updateGridColumns() {
+  if (!gridViewActive) return;
+  const width = terminalsEl.clientWidth;
+  const minCardWidth = 560;
+  const gap = 14;
+  const fitCols = Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)));
+  const cardCount = terminalsEl.querySelectorAll('.grid-card').length;
+  const cols = Math.max(1, Math.min(fitCols, cardCount || 1));
+  terminalsEl.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+}
+new ResizeObserver(updateGridColumns).observe(terminalsEl);
+new MutationObserver(updateGridColumns).observe(terminalsEl, { childList: true });
+
 function hideGridView() {
   gridViewActive = false;
   localStorage.setItem('gridViewActive', '0');
   unwrapGridCards();
   terminalsEl.classList.remove('grid-layout');
+  terminalsEl.style.gridTemplateColumns = '';
   gridViewer.style.display = 'none';
   const btn = document.getElementById('grid-toggle-btn');
   if (btn) btn.classList.remove('active');
@@ -2768,6 +2746,129 @@ function toggleGridView() {
     terminalHeader.style.display = 'none';
     showGridView();
   }
+}
+
+// --- Session navigation (Cmd+Shift+[/], Cmd+Arrow) ---
+
+// Returns ordered list of open (non-closed) session IDs matching sidebar order.
+function getOrderedOpenSessionIds() {
+  const items = sidebarContent.querySelectorAll('.session-item[data-session-id]');
+  const ids = [];
+  for (const item of items) {
+    const sid = item.dataset.sessionId;
+    const entry = openSessions.get(sid);
+    if (entry && !entry.closed) ids.push(sid);
+  }
+  return ids;
+}
+
+function navigateSession(direction) {
+  const ids = getOrderedOpenSessionIds();
+  const current = gridViewActive ? gridFocusedSessionId : activeSessionId;
+  const idx = ids.indexOf(current);
+  let next;
+  if (idx === -1) {
+    next = ids[0];
+  } else {
+    next = ids[(idx + direction + ids.length) % ids.length];
+  }
+  if (ids.length === 0 || !next) return;
+  if (gridViewActive) {
+    focusGridCard(next);
+  } else {
+    showSession(next);
+  }
+}
+
+// Navigate the grid in 2D by visual position using bounding rects.
+// Project headings break the simple index math, so we use actual screen positions.
+function navigateGrid(direction) {
+  if (!gridViewActive) return;
+  const cards = [...terminalsEl.querySelectorAll('.grid-card')];
+  if (cards.length === 0) return;
+  const currentCard = gridCards.get(gridFocusedSessionId || activeSessionId);
+  if (!currentCard || !cards.includes(currentCard)) {
+    for (const [sid, card] of gridCards) {
+      if (card === cards[0]) { focusGridCard(sid); return; }
+    }
+    return;
+  }
+  const cur = currentCard.getBoundingClientRect();
+  const curCx = cur.left + cur.width / 2;
+  const curCy = cur.top + cur.height / 2;
+  let best = null;
+  let bestDist = Infinity;
+  for (const card of cards) {
+    if (card === currentCard) continue;
+    const r = card.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    // Filter by direction
+    const dx = cx - curCx;
+    const dy = cy - curCy;
+    let valid = false;
+    switch (direction) {
+      case 'left':  valid = dx < -10; break;
+      case 'right': valid = dx > 10; break;
+      case 'up':    valid = dy < -10; break;
+      case 'down':  valid = dy > 10; break;
+    }
+    if (!valid) continue;
+    // For left/right prefer same row (small dy), for up/down prefer same column (small dx)
+    let dist;
+    if (direction === 'left' || direction === 'right') {
+      dist = Math.abs(dy) * 3 + Math.abs(dx);
+    } else {
+      dist = Math.abs(dx) * 3 + Math.abs(dy);
+    }
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = card;
+    }
+  }
+  if (!best) return;
+  for (const [sid, card] of gridCards) {
+    if (card === best) { focusGridCard(sid); return; }
+  }
+}
+
+// Returns true if the key combo is a session nav shortcut (used by xterm to block without acting)
+function isSessionNavKey(e) {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!mod || e.altKey) return false;
+  if (e.shiftKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) return true;
+  if (!e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return true;
+  return false;
+}
+
+function handleSessionNavKey(e) {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!mod || e.altKey) return false;
+
+  // Cmd+Shift+[ or Cmd+Shift+] — prev/next session
+  // On macOS, Shift changes e.key to { / }, so check code for reliable matching
+  if (e.shiftKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+    e.preventDefault();
+    if (e.type === 'keydown') navigateSession(e.code === 'BracketLeft' ? -1 : 1);
+    return true;
+  }
+
+  // Cmd+Arrow — in grid view: 2D grid navigation; in single view: left/right cycle sessions
+  if (!e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    e.preventDefault();
+    if (e.type === 'keydown') {
+      if (gridViewActive) {
+        const dirMap = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+        navigateGrid(dirMap[e.key]);
+      } else {
+        const dir = (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 1;
+        navigateSession(dir);
+      }
+    }
+    return true;
+  }
+
+  return false;
 }
 
 // --- JSONL Message History Viewer ---
@@ -3486,10 +3587,8 @@ function buildAgentStatsSection(agentStats) {
 
 // --- Memory ---
 let cachedMemoryData = { global: { files: [] }, projects: [] };
-let memoryEditorView = null;
 let currentMemoryFilePath = null;
 let currentMemoryContent = '';
-let memoryPreviewMode = localStorage.getItem('memoryPreviewMode') === 'true';
 const memoryCollapsedState = new Map(); // key → boolean (true = collapsed)
 
 async function loadMemories() {
@@ -3626,64 +3725,8 @@ async function openMemory(file) {
   settingsViewer.style.display = 'none';
   memoryViewer.style.display = 'flex';
 
-  memoryViewerTitle.textContent = file.filename;
-  memoryViewerFilename.textContent = file.filePath;
-
-  // Reset to edit mode first so the editor can be updated
-  if (memoryPreviewMode) {
-    toggleMarkdownPreview({
-      editorEl: memoryViewerEditorEl, previewEl: memoryViewerPreviewEl,
-      toggleBtn: memoryPreviewBtn, editorView: memoryEditorView, isPreview: true,
-    });
-  }
-
-  // Create or update CodeMirror editor
-  if (!memoryEditorView) {
-    memoryEditorView = window.createPlanEditor(memoryViewerEditorEl);
-  }
-  memoryEditorView.dispatch({
-    changes: { from: 0, to: memoryEditorView.state.doc.length, insert: content },
-  });
-
-  // Apply saved preview preference
-  if (memoryPreviewMode) {
-    toggleMarkdownPreview({
-      editorEl: memoryViewerEditorEl, previewEl: memoryViewerPreviewEl,
-      toggleBtn: memoryPreviewBtn, editorView: memoryEditorView, isPreview: false,
-    });
-  }
+  memoryPanel.open(file.filename, file.filePath, content);
 }
-
-// Memory toolbar handlers
-memoryCopyPathBtn.addEventListener('click', () => {
-  navigator.clipboard.writeText(currentMemoryFilePath);
-  flashButtonText(memoryCopyPathBtn, 'Copied!');
-});
-
-memoryCopyContentBtn.addEventListener('click', () => {
-  const content = memoryEditorView ? memoryEditorView.state.doc.toString() : currentMemoryContent;
-  navigator.clipboard.writeText(content);
-  flashButtonText(memoryCopyContentBtn, 'Copied!');
-});
-
-memorySaveBtn.addEventListener('click', async () => {
-  if (memoryEditorView && currentMemoryFilePath) {
-    currentMemoryContent = memoryEditorView.state.doc.toString();
-    await window.api.saveMemory(currentMemoryFilePath, currentMemoryContent);
-    flashButtonText(memorySaveBtn, 'Saved!');
-  }
-});
-
-memoryPreviewBtn.addEventListener('click', () => {
-  memoryPreviewMode = toggleMarkdownPreview({
-    editorEl: memoryViewerEditorEl,
-    previewEl: memoryViewerPreviewEl,
-    toggleBtn: memoryPreviewBtn,
-    editorView: memoryEditorView,
-    isPreview: memoryPreviewMode,
-    storageKey: 'memoryPreviewMode',
-  });
-});
 
 // --- New session dialog ---
 async function resolveDefaultSessionOptions(project) {
@@ -4534,6 +4577,16 @@ function showAddProjectDialog() {
   document.addEventListener('keydown', onKey);
 }
 
+// --- Sidebar toggle ---
+{
+  const sidebar = document.getElementById('sidebar');
+  const collapseBtn = document.getElementById('sidebar-collapse-btn');
+  const expandBtn = document.getElementById('sidebar-expand-btn');
+
+  collapseBtn.addEventListener('click', () => sidebar.classList.add('collapsed'));
+  expandBtn.addEventListener('click', () => sidebar.classList.remove('collapsed'));
+}
+
 // --- Sidebar resize ---
 {
   const sidebar = document.getElementById('sidebar');
@@ -4586,6 +4639,22 @@ function showAddProjectDialog() {
   gridToggleBtn.addEventListener('click', toggleGridView);
   // Insert next to the resort button
   resortBtn.parentElement.insertBefore(gridToggleBtn, resortBtn);
+
+  // Global keyboard shortcuts (covers non-terminal focus)
+  // When a terminal is focused, xterm's customKeyEventHandler fires first and sets
+  // e._handled to prevent the document listener from double-firing the same action.
+  document.addEventListener('keydown', (e) => {
+    if (e._handled) return;
+    // Cmd/Ctrl+Shift+G → toggle grid view
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    if (e.key === 'g' && mod && e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      toggleGridView();
+      return;
+    }
+    // Session navigation: Cmd+Shift+[/], Cmd+Arrow
+    handleSessionNavKey(e);
+  });
 }
 
 // Warm up xterm.js renderer so first terminal open is fast
