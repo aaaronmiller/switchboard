@@ -956,6 +956,420 @@ resortBtn.addEventListener('click', () => {
   loadProjects({ resort: true });
 });
 
+// ========== MULTI-SIDEBAR FUNCTIONS ==========
+
+// Tool filter dropdown
+const toolFilterDropdown = document.getElementById('tool-filter-dropdown');
+if (toolFilterDropdown) {
+  toolFilterDropdown.addEventListener('change', (e) => {
+    const sidebar = getActiveSidebar();
+    sidebar.toolFilter = e.target.value;
+    refreshSidebar({ resort: true });
+    saveSettings();
+  });
+}
+
+// Split view button
+const splitViewBtn = document.getElementById('split-view-btn');
+if (splitViewBtn) {
+  splitViewBtn.addEventListener('click', () => {
+    if (sidebars.length >= 4) {
+      showToast('Maximum 4 sidebars allowed. Use settings for advanced mode.');
+      return;
+    }
+    
+    const newSidebarId = `sidebar-${Date.now()}`;
+    const activeSidebar = getActiveSidebar();
+    
+    sidebars.push({
+      id: newSidebarId,
+      showArchived: activeSidebar.showArchived,
+      showStarredOnly: false,
+      showRunningOnly: false,
+      showTodayOnly: false,
+      toolFilter: 'all',
+      cachedProjects: [],
+      cachedAllProjects: [],
+      searchMatchIds: null,
+    });
+    
+    activeSidebarId = newSidebarId;
+    renderSidebarLayout();
+    saveSettings();
+  });
+}
+
+// Render sidebar layout (single or split view)
+function renderSidebarLayout() {
+  const appContainer = document.getElementById('app-container');
+  const sidebarContainer = document.getElementById('sidebar-container');
+  
+  if (!appContainer || !sidebarContainer) return;
+  
+  // Update grid class
+  appContainer.classList.remove('split-2', 'split-3', 'split-4');
+  if (sidebars.length > 1) {
+    appContainer.classList.add(`split-${sidebars.length}`);
+  }
+  
+  // Clear existing sidebars (keep pinned section)
+  const existingSidebars = sidebarContainer.querySelectorAll('.sidebar-instance');
+  existingSidebars.forEach(el => el.remove());
+  
+  // Create sidebar instances
+  sidebars.forEach((sb, index) => {
+    const sidebarEl = document.getElementById('sidebar');
+    const clone = sidebarEl.cloneNode(true);
+    clone.id = sb.id;
+    clone.classList.add('sidebar-instance');
+    clone.dataset.sidebarId = sb.id;
+    
+    // Update tool filter value
+    const dropdown = clone.querySelector('#tool-filter-dropdown');
+    if (dropdown) dropdown.value = sb.toolFilter;
+    
+    // Add resize handle between sidebars
+    if (index < sidebars.length - 1) {
+      const resizeHandle = document.createElement('div');
+      resizeHandle.className = 'sidebar-resize-handle';
+      resizeHandle.dataset.sidebarId = sb.id;
+      sidebarContainer.appendChild(clone);
+      sidebarContainer.appendChild(resizeHandle);
+    } else {
+      sidebarContainer.appendChild(clone);
+    }
+    
+    // Bind events for this sidebar
+    bindSidebarEvents(clone, sb);
+  });
+  
+  // Update pinned count
+  updatePinnedCount();
+}
+
+// Bind events for a specific sidebar
+function bindSidebarEvents(sidebarEl, sidebarState) {
+  const archiveToggle = sidebarEl.querySelector('#archive-toggle');
+  const starToggle = sidebarEl.querySelector('#star-toggle');
+  const runningToggle = sidebarEl.querySelector('#running-toggle');
+  const todayToggle = sidebarEl.querySelector('#today-toggle');
+  const resortBtn = sidebarEl.querySelector('#resort-btn');
+  const toolFilter = sidebarEl.querySelector('#tool-filter-dropdown');
+  
+  if (archiveToggle) {
+    archiveToggle.classList.toggle('active', sidebarState.showArchived);
+    archiveToggle.addEventListener('click', () => {
+      sidebarState.showArchived = !sidebarState.showArchived;
+      archiveToggle.classList.toggle('active', sidebarState.showArchived);
+      refreshSidebarForState(sidebarState, { resort: true });
+      saveSettings();
+    });
+  }
+  
+  if (starToggle) {
+    starToggle.classList.toggle('active', sidebarState.showStarredOnly);
+    starToggle.addEventListener('click', () => {
+      sidebarState.showStarredOnly = !sidebarState.showStarredOnly;
+      if (sidebarState.showStarredOnly) {
+        sidebarState.showRunningOnly = false;
+        if (runningToggle) runningToggle.classList.remove('active');
+      }
+      starToggle.classList.toggle('active', sidebarState.showStarredOnly);
+      refreshSidebarForState(sidebarState, { resort: true });
+      saveSettings();
+    });
+  }
+  
+  if (runningToggle) {
+    runningToggle.classList.toggle('active', sidebarState.showRunningOnly);
+    runningToggle.addEventListener('click', () => {
+      sidebarState.showRunningOnly = !sidebarState.showRunningOnly;
+      if (sidebarState.showRunningOnly) {
+        sidebarState.showStarredOnly = false;
+        if (starToggle) starToggle.classList.remove('active');
+      }
+      runningToggle.classList.toggle('active', sidebarState.showRunningOnly);
+      refreshSidebarForState(sidebarState, { resort: true });
+      saveSettings();
+    });
+  }
+  
+  if (todayToggle) {
+    todayToggle.classList.toggle('active', sidebarState.showTodayOnly);
+    todayToggle.addEventListener('click', () => {
+      sidebarState.showTodayOnly = !sidebarState.showTodayOnly;
+      todayToggle.classList.toggle('active', sidebarState.showTodayOnly);
+      refreshSidebarForState(sidebarState, { resort: true });
+      saveSettings();
+    });
+  }
+  
+  if (resortBtn) {
+    resortBtn.addEventListener('click', () => {
+      loadProjectsForState(sidebarState, { resort: true });
+    });
+  }
+  
+  if (toolFilter) {
+    toolFilter.value = sidebarState.toolFilter;
+    toolFilter.addEventListener('change', (e) => {
+      sidebarState.toolFilter = e.target.value;
+      refreshSidebarForState(sidebarState, { resort: true });
+      saveSettings();
+    });
+  }
+}
+
+// Refresh sidebar for a specific state
+function refreshSidebarForState(sidebarState, { resort = false } = {}) {
+  let projects = (sidebarState.searchMatchIds !== null)
+    ? cachedAllProjects
+    : (sidebarState.showArchived ? cachedAllProjects : sidebarState.cachedProjects);
+
+  if (sidebarState.searchMatchIds !== null) {
+    projects = projects.map(p => ({
+      ...p,
+      sessions: p.sessions.filter(s => sidebarState.searchMatchIds.has(s.sessionId)),
+    })).filter(p => p.sessions.length > 0);
+  }
+
+  // Apply tool filter
+  if (sidebarState.toolFilter && sidebarState.toolFilter !== 'all') {
+    projects = projects.map(p => ({
+      ...p,
+      sessions: p.sessions.filter(s => (s.tool || 'claude-code') === sidebarState.toolFilter),
+    })).filter(p => p.sessions.length > 0);
+  }
+
+  // Apply pinned filter
+  if (sidebarState.showStarredOnly) {
+    projects = projects.map(p => ({
+      ...p,
+      sessions: p.sessions.filter(s => pinnedSessions.includes(s.sessionId)),
+    })).filter(p => p.sessions.length > 0);
+  }
+
+  renderProjects(projects, resort);
+}
+
+// Load projects for a specific sidebar state
+function loadProjectsForState(sidebarState, { resort = false } = {}) {
+  window.api.getProjects({ showArchived: true, toolFilter: sidebarState.toolFilter }).then(projects => {
+    sidebarState.cachedAllProjects = projects;
+    sidebarState.cachedProjects = projects;
+    refreshSidebarForState(sidebarState, { resort });
+  });
+}
+
+// Update pinned sessions count
+function updatePinnedCount() {
+  const countEl = document.getElementById('pinned-count');
+  if (countEl) countEl.textContent = pinnedSessions.length;
+}
+
+// Render pinned sessions section
+function renderPinnedSessions() {
+  const pinnedList = document.getElementById('pinned-list');
+  if (!pinnedList) return;
+  
+  if (pinnedSessions.length === 0) {
+    pinnedList.innerHTML = '<div class="pinned-empty">No pinned sessions. Click the star on any session to pin it.</div>';
+    updatePinnedCount();
+    return;
+  }
+  
+  // Get all sessions from all sidebars
+  const allSessions = [];
+  sidebars.forEach(sb => {
+    sb.cachedAllProjects.forEach(p => {
+      p.sessions.forEach(s => {
+        if (pinnedSessions.includes(s.sessionId)) {
+          allSessions.push(s);
+        }
+      });
+    });
+  });
+  
+  // Deduplicate by sessionId
+  const uniqueSessions = [];
+  const seen = new Set();
+  allSessions.forEach(s => {
+    if (!seen.has(s.sessionId)) {
+      seen.add(s.sessionId);
+      uniqueSessions.push(s);
+    }
+  });
+  
+  pinnedList.innerHTML = uniqueSessions.map(s => `
+    <div class="pinned-session-item" data-session-id="${s.sessionId}">
+      <span class="tool-badge ${s.tool || 'claude-code'}">${AGENT_LABELS[(s.tool || 'claude-code').replace('-code', '')] || s.tool || 'Claude'}</span>
+      <span class="session-name">${s.name || s.summary?.slice(0, 40) || 'Session'}</span>
+      <button class="unpin-btn" title="Unpin">✕</button>
+    </div>
+  `).join('');
+  
+  // Bind click handlers
+  pinnedList.querySelectorAll('.pinned-session-item').forEach(item => {
+    item.addEventListener('click', () => {
+      const sessionId = item.dataset.sessionId;
+      selectSession(sessionId);
+    });
+    
+    item.querySelector('.unpin-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sessionId = item.dataset.sessionId;
+      toggleStar(sessionId, false);
+      pinnedSessions = pinnedSessions.filter(id => id !== sessionId);
+      renderPinnedSessions();
+      saveSettings();
+    });
+  });
+  
+  updatePinnedCount();
+}
+
+// ========== END MULTI-SIDEBAR FUNCTIONS ==========
+
+// ========== SETTINGS PERSISTENCE ==========
+
+// Save sidebar layout and pinned sessions to settings
+async function saveSettings() {
+  try {
+    const global = (await window.api.getSetting('global')) || {};
+    
+    global.sidebarLayout = {
+      mode: sidebars.length > 1 ? 'split' : 'single',
+      sidebars: sidebars.map(sb => ({
+        id: sb.id,
+        toolFilter: sb.toolFilter,
+        showArchived: sb.showArchived,
+        showStarredOnly: sb.showStarredOnly,
+        showRunningOnly: sb.showRunningOnly,
+        showTodayOnly: sb.showTodayOnly,
+      })),
+      activeSidebarId,
+      pinnedSessions,
+    };
+    
+    await window.api.setSetting('global', global);
+  } catch (err) {
+    console.warn('Failed to save settings:', err);
+  }
+}
+
+// Load sidebar layout and pinned sessions from settings
+async function loadSettings() {
+  try {
+    const global = (await window.api.getSetting('global')) || {};
+    const layout = global.sidebarLayout;
+    
+    if (layout && layout.sidebars && layout.sidebars.length > 0) {
+      // Restore sidebars
+      sidebars = layout.sidebars.map(sb => ({
+        id: sb.id,
+        showArchived: sb.showArchived || false,
+        showStarredOnly: sb.showStarredOnly || false,
+        showRunningOnly: sb.showRunningOnly || false,
+        showTodayOnly: sb.showTodayOnly || false,
+        toolFilter: sb.toolFilter || 'all',
+        cachedProjects: [],
+        cachedAllProjects: [],
+        searchMatchIds: null,
+      }));
+      
+      activeSidebarId = layout.activeSidebarId || sidebars[0].id;
+      pinnedSessions = layout.pinnedSessions || [];
+      
+      // Render the layout
+      renderSidebarLayout();
+      renderPinnedSessions();
+    }
+  } catch (err) {
+    console.warn('Failed to load settings:', err);
+  }
+}
+
+// ========== DRAG-TO-RESIZE BETWEEN SIDEBARS ==========
+
+function initSidebarResize() {
+  let isDragging = false;
+  let startX, startWidth, sidebarEl;
+  
+  document.addEventListener('mousedown', (e) => {
+    if (e.target.classList.contains('sidebar-resize-handle')) {
+      isDragging = true;
+      sidebarEl = e.target.previousElementSibling;
+      startX = e.pageX;
+      startWidth = sidebarEl.offsetWidth;
+      e.target.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      e.preventDefault();
+    }
+  });
+  
+  document.addEventListener('mousemove', (e) => {
+    if (!isDragging || !sidebarEl) return;
+    const diff = e.pageX - startX;
+    const newWidth = Math.max(200, Math.min(500, startWidth + diff));
+    sidebarEl.style.width = `${newWidth}px`;
+    sidebarEl.style.minWidth = `${newWidth}px`;
+    sidebarEl.style.maxWidth = `${newWidth}px`;
+  });
+  
+  document.addEventListener('mouseup', () => {
+    if (isDragging) {
+      isDragging = false;
+      document.querySelectorAll('.sidebar-resize-handle.dragging').forEach(h => h.classList.remove('dragging'));
+      document.body.style.cursor = '';
+      sidebarEl = null;
+      saveSettings();
+    }
+  });
+}
+
+// ========== LAZY RENDERING ==========
+
+function isElementInViewport(el) {
+  if (!el) return false;
+  const rect = el.getBoundingClientRect();
+  return (
+    rect.top >= 0 &&
+    rect.left >= 0 &&
+    rect.bottom <= (window.innerHeight || document.documentElement.clientHeight) &&
+    rect.right <= (window.innerWidth || document.documentElement.clientWidth)
+  );
+}
+
+function lazyRenderSidebars() {
+  sidebars.forEach(sb => {
+    const sidebarEl = document.getElementById(sb.id);
+    if (!sidebarEl) return;
+    
+    if (isElementInViewport(sidebarEl)) {
+      // Render if visible
+      if (!sidebarEl.dataset.rendered) {
+        refreshSidebarForState(sb);
+        sidebarEl.dataset.rendered = 'true';
+      }
+    } else {
+      // Show placeholder if not visible
+      if (sidebarEl.dataset.rendered) {
+        sidebarEl.innerHTML = '<div class="sidebar-placeholder">Sidebar hidden</div>';
+        delete sidebarEl.dataset.rendered;
+      }
+    }
+  });
+}
+
+// Listen for scroll/resize to trigger lazy render
+window.addEventListener('resize', () => {
+  if (sidebars.length > 1) {
+    lazyRenderSidebars();
+  }
+});
+
+// ========== END SETTINGS & RESIZE ==========
+
 // --- Search (debounced, per-tab FTS) ---
 let searchDebounceTimer = null;
 const searchClear = document.getElementById('search-clear');
@@ -1659,7 +2073,17 @@ function rebindSidebarEvents(projects) {
         e.stopPropagation();
         const { starred } = await window.api.toggleStar(session.sessionId);
         session.starred = starred;
+        
+        // Update pinned sessions array
+        if (starred && !pinnedSessions.includes(session.sessionId)) {
+          pinnedSessions.push(session.sessionId);
+        } else if (!starred) {
+          pinnedSessions = pinnedSessions.filter(id => id !== session.sessionId);
+        }
+        
         refreshSidebar({ resort: true });
+        renderPinnedSessions();
+        saveSettings();
       };
     }
 
@@ -4854,6 +5278,16 @@ window.api.onUpdaterEvent(updaterHandler);
 
 // --- Initialize file panel (MCP bridge UI) ---
 if (typeof initFilePanel === 'function') initFilePanel();
+
+// --- Initialize multi-sidebar system ---
+loadSettings().then(() => {
+  // If no saved layout, render default single sidebar
+  if (sidebars.length === 1) {
+    renderSidebarLayout();
+    renderPinnedSessions();
+  }
+  initSidebarResize();
+});
 
 // ========== COMMAND SCHEDULER (bridge to scheduler.js) ==========
 // openScheduler, updateSchedulerBtnState, schedulerOnTerminalData,
