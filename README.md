@@ -22,7 +22,10 @@ Switchboard is a desktop app that gives you a unified view of all your AI CLI se
 
 | Feature | Description |
 |---------|-------------|
-| **Session Browser** | All your Claude Code sessions, organized by project, searchable by content |
+| **Session Browser** | All your AI CLI sessions, organized by project, searchable by content |
+| **Multi-Tool Support** | Sessions from Claude Code, Qwen Code, Codex, Opencode, Hermes, and Gemini CLI |
+| **Multi-Sidebar View** | Split view with up to 4 sidebars, each filterable by tool |
+| **Pinned Sessions** | Pin important sessions to keep them visible across all sidebar views |
 | **Built-in Terminal** | Connect to running sessions or launch new ones without leaving the app |
 | **Multi-Agent Management** | Run multiple AI CLI sessions in parallel, bypass per-session token limits |
 | **Command Scheduler** | Visual step-based workflow sequencer for orchestrating commands across sessions |
@@ -32,10 +35,10 @@ Switchboard is a desktop app that gives you a unified view of all your AI CLI se
 | **Status Notifications** | In-app alerts when a session is waiting for permission approval or user input |
 | **Fork & Resume** | Branch off from any point in a session's history |
 | **Full-Text Search** | Find any session by what was discussed, not just when it happened |
-| **IDE Emulation** | Acts as an IDE for Claude CLI, showing file diffs in a side panel |
-| **Plans & Memory** | Browse and edit your plan files and CLAUDE.md memory in one place |
+| **IDE Emulation** | Acts as an IDE for AI CLI tools, showing file diffs in a side panel |
+| **Plans & Memory** | Browse and edit your plan files and agent memory files in one place |
 | **Activity Stats** | Heatmap of your coding activity across all projects |
-| **Session Names** | Automatically picks up session names from Claude Code's `/rename` command |
+| **Session Names** | Automatically picks up session names from your CLI tool's rename command |
 
 ### Session Grid Overview
 
@@ -101,6 +104,26 @@ Monitor all sessions in the background with status indicators.
 - **Waiting for input** — Session highlighted when needs response
 - **Permission approval** — Badge shows when Claude is blocked
 - **Activity indicators** — Running, idle, or finished at a glance
+
+### Multi-Sidebar & Tool Filtering
+
+Switchboard now supports sessions from multiple AI CLI tools, not just Claude Code.
+
+![Multi-Sidebar View](build/screenshot-multi-sidebar.png)
+
+- **Tool Filter Dropdown** — Filter sessions by tool: Claude Code, Qwen Code, Codex, Opencode, Hermes, or Gemini CLI
+- **Split View** — Click the split view button to add up to 4 sidebars side-by-side
+- **Pinned Sessions** — Click the star icon on any session to pin it; pinned sessions appear at the top of every sidebar
+- **Drag-to-Resize** — Drag the handle between sidebars to adjust width (200px–500px)
+- **Persistent Layout** — Your sidebar configuration is saved and restored on restart
+- **Auto-Detection** — Sessions are automatically assigned to the correct tool based on their folder path (`.claude/`, `.qwen/`, `.codex/`, etc.)
+
+#### How It Works
+
+1. **Single Sidebar (Default)** — Shows all tools with a filter dropdown
+2. **Split View** — Click the split button to add a second sidebar; each can filter by a different tool
+3. **Pinned Sessions** — Star any session to pin it; pinned sessions are always visible at the top
+4. **Settings** — Your layout, filters, and pinned sessions persist across restarts
 
 ## Editor
 
