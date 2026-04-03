@@ -1393,6 +1393,30 @@ searchClear.addEventListener('click', () => {
   searchInput.focus();
 });
 
+// ========== TIME FILTER BUTTONS ==========
+let activeTimeFilter = 0; // 0 = all, otherwise hours
+
+document.querySelectorAll('.time-filter-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const hours = parseInt(btn.dataset.hours);
+    activeTimeFilter = hours;
+    
+    // Update active state
+    document.querySelectorAll('.time-filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    
+    // Reload sessions with time filter
+    loadProjects({ resort: true });
+  });
+});
+
+// Helper to get current time filter in hours
+function getTimeFilterHours() {
+  return activeTimeFilter;
+}
+
+// ========== END TIME FILTER ==========
+
 searchInput.addEventListener('input', () => {
   // Toggle clear button visibility
   searchBar.classList.toggle('has-query', searchInput.value.length > 0);
@@ -1555,8 +1579,23 @@ async function loadProjects({ resort = false } = {}) {
     window.api.getProjects(false),
     window.api.getProjects(true),
   ]);
-  cachedProjects = defaultProjects;
-  cachedAllProjects = allProjects;
+  
+  // Apply time filter if active
+  const hours = getTimeFilterHours();
+  if (hours > 0) {
+    const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000);
+    const filterByTime = (projects) => projects.map(p => ({
+      ...p,
+      sessions: p.sessions.filter(s => new Date(s.modified) >= cutoff),
+    })).filter(p => p.sessions.length > 0);
+    
+    cachedProjects = filterByTime(defaultProjects);
+    cachedAllProjects = filterByTime(allProjects);
+  } else {
+    cachedProjects = defaultProjects;
+    cachedAllProjects = allProjects;
+  }
+  
   loadingStatus.style.display = 'none';
   loadingStatus.className = '';
   dedup(cachedProjects);

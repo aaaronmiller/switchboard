@@ -494,6 +494,38 @@ body { display: flex; flex-direction: column; }
   color: #5a5a70;
 }
 
+/* ---- Time filter buttons ---- */
+#time-filters {
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  flex-wrap: wrap;
+}
+
+.time-filter-btn {
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.1);
+  color: rgba(255,255,255,0.6);
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+
+.time-filter-btn:hover {
+  background: rgba(255,255,255,0.1);
+  color: rgba(255,255,255,0.8);
+}
+
+.time-filter-btn.active {
+  background: rgba(120,130,255,0.2);
+  border-color: rgba(120,130,255,0.4);
+  color: rgba(255,255,255,0.9);
+}
+
 /* ---- Scrollable content ---- */
 #sidebar-content {
   flex: 1;

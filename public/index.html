@@ -34,6 +34,14 @@
       <input id="search-input" type="text" placeholder="Search sessions..." />
       <button id="search-clear" type="button" aria-label="Clear search">&times;</button>
     </div>
+    <div id="time-filters">
+      <button class="time-filter-btn active" data-hours="0" title="All sessions">All</button>
+      <button class="time-filter-btn" data-hours="12" title="Last 12 hours">12h</button>
+      <button class="time-filter-btn" data-hours="24" title="Last 24 hours">24h</button>
+      <button class="time-filter-btn" data-hours="36" title="Last 36 hours">36h</button>
+      <button class="time-filter-btn" data-hours="168" title="Last week">Week</button>
+      <button class="time-filter-btn" data-hours="720" title="Last month">Month</button>
+    </div>
     <div id="sidebar-content"></div>
     <div id="plans-content" style="display:none;"></div>
     <div id="stats-content" style="display:none;">
