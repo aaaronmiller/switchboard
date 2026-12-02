@@ -88,10 +88,26 @@ jobs:
             git checkout -B "$BRANCH"
 
             # Force-resolve conflicts in upstream's favour; restore our workflows
-            git merge --allow-unrelated-histories -X theirs upstream/main \
-              -m "chore: sync upstream $TAG (conflicts resolved: theirs)"
-            git checkout HEAD@{1} -- .github/workflows/ 2>/dev/null || true
-            git diff --cached --quiet || git commit -m "chore: restore fork workflows after sync"
+            # -X theirs settles content conflicts but not modify/delete ones
+            # (e.g. package-lock.json, which this fork deleted in favour of pnpm),
+            # so let the merge stop and resolve what is left explicitly.
+            git merge --no-commit --allow-unrelated-histories -X theirs upstream/main || true
+            for f in $(git diff --name-only --diff-filter=U); do
+              if git cat-file -e "HEAD:$f" 2>/dev/null; then
+                # Present on our side: take upstream's version (or its deletion)
+                git checkout --theirs -- "$f" 2>/dev/null && git add -- "$f" || git rm -q -- "$f"
+              else
+                # Deleted on our side: keep the fork's deletion
+                git rm -q -- "$f"
+              fi
+            done
+            # Never let upstream overwrite the fork's own workflows
+            git checkout "$MAIN_SHA" -- .github/workflows/ 2>/dev/null || true
+            if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+              echo "::error::Unresolved conflicts remain: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+              exit 1
+            fi
+            git commit -m "chore: sync upstream $TAG (conflicts resolved: theirs)"
 
             git push origin "$BRANCH" --force-with-lease
             echo "mode=pr" >> "$GITHUB_OUTPUT"
@@ -132,10 +148,11 @@ jobs:
           # Always exit 0 to not fail the workflow
           exit 0
 
-      - name: Setup Node.js
+      - name: Setup pnpm
         if: steps.merge.outputs.mode == 'direct'
         uses: pnpm/action-setup@v4
       - name: Setup Node.js
+        if: steps.merge.outputs.mode == 'direct'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
