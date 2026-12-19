@@ -15,7 +15,7 @@ function wrapInGridCard(sessionId) {
   if (!session || !entry) return;
 
   const displayName = cleanDisplayName(session.name || session.aiTitle || session.summary) || sessionId;
-  const shortProject = session.projectPath ? session.projectPath.split('/').filter(Boolean).slice(-2).join('/') : '';
+  const shortProject = shortProjectPath(session.projectPath);
 
   // Create card wrapper
   const card = document.createElement('div');
@@ -53,7 +53,7 @@ function wrapInGridCard(sessionId) {
   footer.className = 'grid-card-footer';
   const statusSpan = document.createElement('span');
   const timeSpan = document.createElement('span');
-  timeSpan.textContent = formatDate(lastActivityTime.get(sessionId) || new Date(session.modified));
+  timeSpan.textContent = formatDate(new Date(session.modified));
   footer.appendChild(statusSpan);
   footer.appendChild(timeSpan);
 
@@ -75,7 +75,7 @@ function wrapInGridCard(sessionId) {
       targetHeading = document.createElement('div');
       targetHeading.className = 'grid-project-heading';
       targetHeading.dataset.projectPath = pp;
-      targetHeading.textContent = pp ? pp.split('/').filter(Boolean).slice(-2).join('/') : 'Other';
+      targetHeading.textContent = pp ? shortProjectPath(pp) : 'Other';
       // Insert heading in sortedOrder position
       const orderIndex = new Map(sortedOrder.map((e, i) => [e.projectPath, i]));
       const myIdx = orderIndex.get(pp);
@@ -178,6 +178,7 @@ function showGridView() {
   memoryViewer.style.display = 'none';
   settingsViewer.style.display = 'none';
   jsonlViewer.style.display = 'none';
+  if (typeof jsonlSearch !== 'undefined') jsonlSearch?.close(false);
   terminalArea.style.display = '';
 
   // Switch #terminals to grid layout
@@ -221,7 +222,7 @@ function showGridView() {
       const heading = document.createElement('div');
       heading.className = 'grid-project-heading';
       heading.dataset.projectPath = projectPath;
-      heading.textContent = projectPath.split('/').filter(Boolean).slice(-2).join('/');
+      heading.textContent = shortProjectPath(projectPath);
       terminalsEl.appendChild(heading);
     }
     wrapInGridCard(sid);
@@ -293,14 +294,24 @@ function toggleGridView() {
 
 // --- Session navigation (Cmd+Shift+[/], Cmd+Arrow) ---
 
-// Returns ordered list of open (non-closed) session IDs matching sidebar order.
+// The session rows in the order the user sees them. In the Projects tab that
+// is the project's own list; following the Sessions sidebar from there jumped
+// between projects in an order nobody could see.
+function sessionNavRows() {
+  if (activeTab === 'projects' && !gridViewActive) {
+    const list = projectsUi.working ? projectPanes : projectViewer;
+    return list.querySelectorAll('.pane-session[data-session-id], .tcard-session[data-session-id]');
+  }
+  return sidebarContent.querySelectorAll('.session-item[data-session-id]');
+}
+
+// Returns ordered list of open (non-closed) session IDs matching the visible list.
 function getOrderedOpenSessionIds() {
-  const items = sidebarContent.querySelectorAll('.session-item[data-session-id]');
   const ids = [];
-  for (const item of items) {
+  for (const item of sessionNavRows()) {
     const sid = item.dataset.sessionId;
     const entry = openSessions.get(sid);
-    if (entry && !entry.closed) ids.push(sid);
+    if (entry && !entry.closed && !ids.includes(sid)) ids.push(sid);
   }
   return ids;
 }
@@ -373,6 +384,19 @@ function navigateGrid(direction) {
   for (const [sid, card] of gridCards) {
     if (card === best) { focusGridCard(sid); return; }
   }
+}
+
+// Cmd+Left/Right (Ctrl+Left/Right off the Mac) moves the cursor to the line
+// start or end, or by word, in text fields, editors and terminals.
+function isLineJumpKey(e) {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  return mod && !e.altKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+}
+
+// Text fields and editors (CodeMirror is contenteditable) keep Cmd+Arrow for
+// moving the cursor, so session navigation leaves those keys to them.
+function isTextEditingTarget(el) {
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 }
 
 // Returns true if the key combo is a session nav shortcut (used by xterm to block without acting)
